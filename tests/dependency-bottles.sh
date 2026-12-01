@@ -24,20 +24,25 @@ jq '.formulae[0] |= (.installed = [{version: "1.0", installed_on_request: true}]
 mv "$test_dir/go-outdated.json" "$test_dir/go.json"
 
 for formula in runtime crypto mismatched pinned unrelated go; do
-  identity="$(bottle_identity "$formula" "$(cat "$test_dir/$formula.json")")"
+  identity="$(bottle_identity "$formula" "$(cat "$test_dir/$formula.json")" sequoia)"
   IFS=$'\t' read -r version artifact <<< "$identity"
   jq -nc --arg name "$artifact" '{
     name: $name, expired: false, workflow_run: {id: 1, head_repository_id: 1, repository_id: 1}
+  }'
+  tahoe_identity="$(bottle_identity "$formula" "$(cat "$test_dir/$formula.json")" tahoe)"
+  IFS=$'\t' read -r version tahoe_artifact <<< "$tahoe_identity"
+  jq -nc --arg name "$tahoe_artifact" '{
+    name: $name, expired: false, workflow_run: {id: 2, head_repository_id: 1, repository_id: 1}
   }'
 done | jq -s '[{artifacts: .}]' > "$test_dir/catalog.json"
 
 cat > "$test_dir/uname" <<'MOCK'
 #!/bin/bash
-echo x86_64
+echo "${MICBREW_TEST_ARCH:-x86_64}"
 MOCK
 cat > "$test_dir/sw_vers" <<'MOCK'
 #!/bin/bash
-echo 15.7
+echo "${MICBREW_TEST_MACOS_VERSION:-15.7}"
 MOCK
 cat > "$test_dir/gh" <<'MOCK'
 #!/bin/bash
@@ -61,7 +66,12 @@ else
   artifact=$7
   destination=$9
   name=${artifact%%-*}
-  file="$name--2.0.sequoia.bottle.tar.gz"
+  if [[ "$artifact" == *-tahoe-intel-bottle ]]; then
+    os_tag=tahoe
+  else
+    os_tag=sequoia
+  fi
+  file="$name--2.0.$os_tag.bottle.tar.gz"
   (
     cd "$destination"
     printf '%s\n' "$file" > "$file"
@@ -203,4 +213,35 @@ RUNNER_TEMP="$runner_temp" MICBREW_TEST_GH_API_FAIL=1 \
   install_build_dependencies "example/micbrew" parent homebrew/core/parent
 diff -u - "$test_dir/calls" <<'EXPECTED'
 install --only-dependencies --build-from-source homebrew/core/parent
+EXPECTED
+
+# macOS 26 (Tahoe) selects tahoe-intel-bottle artifacts and .tahoe.bottle.tar.gz files.
+rm -f -- "$test_dir/crypto.installed" "$test_dir/runtime.installed"
+: > "$test_dir/calls"
+MICBREW_TEST_MACOS_VERSION=26.1 "$root/bin/brew" install parent
+diff -u - "$test_dir/calls" <<'EXPECTED'
+install --as-dependency ./crypto--2.0.tahoe.bottle.tar.gz
+install --as-dependency ./runtime--2.0.tahoe.bottle.tar.gz
+install --build-from-source parent
+EXPECTED
+
+: > "$test_dir/calls"
+MICBREW_TEST_MACOS_VERSION=26.1 "$root/bin/brew" upgrade go
+diff -u - "$test_dir/calls" <<'EXPECTED'
+install --force-bottle --as-dependency ./go--2.0.tahoe.bottle.tar.gz
+EXPECTED
+
+# Upstream bottle compatibility: tahoe-only bottle is valid on Tahoe, not on Sequoia.
+tahoe_only_meta='{"formulae":[{"bottle":{"stable":{"files":{"tahoe":{}}}}}]}'
+if upstream_bottle_available "$tahoe_only_meta" sequoia; then
+  echo 'Sequoia unexpectedly accepted a tahoe-only upstream bottle' >&2
+  exit 1
+fi
+upstream_bottle_available "$tahoe_only_meta" tahoe
+
+# Unsupported macOS versions pass directly through to real brew.
+: > "$test_dir/calls"
+MICBREW_TEST_MACOS_VERSION=14.5 "$root/bin/brew" install parent
+diff -u - "$test_dir/calls" <<'EXPECTED'
+install parent
 EXPECTED

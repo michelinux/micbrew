@@ -3,8 +3,12 @@
 main() (
   set -euo pipefail
 
-  if [[ "$(uname -m)" != x86_64 || "$(sw_vers -productVersion)" != 15.* ]]; then
-    printf 'micbrew setup requires an Intel Mac running macOS Sequoia.\n' >&2
+  macos_version=
+  if [[ "$(uname -m 2>/dev/null || true)" == x86_64 ]]; then
+    macos_version="$(sw_vers -productVersion 2>/dev/null || true)"
+  fi
+  if [[ "$macos_version" != 15.* && "$macos_version" != 26.* ]]; then
+    printf 'micbrew setup requires an Intel Mac running macOS Sequoia (15) or Tahoe (26).\n' >&2
     exit 1
   fi
   if [[ ! -x /usr/local/bin/brew ]]; then

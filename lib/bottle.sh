@@ -1,6 +1,31 @@
 # Shared by the workflow and the Homebrew wrapper.
+micbrew_macos_codename() {
+  local version=${1:-}
+  if [[ -z "$version" ]]; then
+    [[ "$(uname -m)" == x86_64 ]] || return 1
+    version="$(sw_vers -productVersion 2>/dev/null)" || return 1
+  fi
+  case "$version" in
+    15.*) printf 'sequoia\n' ;;
+    26.*) printf 'tahoe\n' ;;
+    *) return 1 ;;
+  esac
+}
+
+bottle_os() {
+  local os=${1:-${MICBREW_OS:-}}
+  if [[ -z "$os" ]]; then
+    os="$(micbrew_macos_codename)" || return 1
+  fi
+  case "$os" in
+    sequoia|tahoe) printf '%s\n' "$os" ;;
+    *) return 1 ;;
+  esac
+}
+
 bottle_identity() {
-  local formula=$1 metadata=$2 source version digest
+  local formula=$1 metadata=$2 os source version digest
+  os="$(bottle_os "${3:-}")" || return
   source="$(jq -ce --arg name "$formula" '
     .formulae[0]
     | select(.name == $name and .versions.stable != null)
@@ -8,15 +33,17 @@ bottle_identity() {
   ' <<< "$metadata")" || return
   version="$(jq -r '.version + (if .revision > 0 then "_\(.revision)" else "" end)' <<< "$source")" || return
   digest="$(printf '%s' "$source" | shasum -a 256 | cut -c1-12)" || return
-  printf '%s\t%s\n' "$version" "$formula-$version-$digest-sequoia-intel-bottle"
+  printf '%s\t%s\n' "$version" "$formula-$version-$digest-$os-intel-bottle"
 }
 
 bottle_catalog() {
-  local repo=$1 result
+  local repo=$1 os suffix result
+  os="$(bottle_os "${2:-}")" || return
+  suffix="-$os-intel-bottle"
   if command -v gh >/dev/null; then
     if result="$(gh api --method GET --paginate --slurp \
       "repos/$repo/actions/artifacts" -f per_page=100 |
-      jq -c '[.[].artifacts[] | select(.expired == false and (.name | endswith("-sequoia-intel-bottle")))]')"; then
+      jq -c --arg suffix "$suffix" '[.[].artifacts[] | select(.expired == false and (.name | endswith($suffix)))]')"; then
       printf '%s\n' "$result"
       return 0
     fi
@@ -45,15 +72,23 @@ artifact_run() {
 }
 
 upstream_bottle_available() {
-  jq -e '
+  local os pattern
+  os="$(bottle_os "${2:-}")" || return 1
+  case "$os" in
+    sequoia) pattern='^(all|sequoia|sonoma|ventura|monterey|big_sur|catalina|mojave|high_sierra|sierra|el_capitan|yosemite)$' ;;
+    tahoe) pattern='^(all|tahoe|sequoia|sonoma|ventura|monterey|big_sur|catalina|mojave|high_sierra|sierra|el_capitan|yosemite)$' ;;
+    *) return 1 ;;
+  esac
+  jq -e --arg pattern "$pattern" '
     .formulae[0].bottle.stable.files // {}
-    | keys | any(test("^(all|sequoia|sonoma|ventura|monterey|big_sur|catalina|mojave|high_sierra|sierra|el_capitan|yosemite)$"))
+    | keys | any(test($pattern))
   ' <<< "$1" >/dev/null
 }
 
 download_bottle() {
-  local name=$1 version=$2 artifact=$3 run_id=$4 destination file digest
+  local name=$1 version=$2 artifact=$3 run_id=$4 os destination file digest
   [[ -n "$run_id" ]] || return 0
+  os="$(bottle_os)" || return 1
 
   destination="$(mktemp -d "$work_dir/$name.XXXXXX")" || return
   if ! gh run download "$run_id" --repo "$repository" --name "$artifact" --dir "$destination" >&2; then
@@ -61,7 +96,7 @@ download_bottle() {
     return 0
   fi
 
-  file="$name--$version.sequoia.bottle.tar.gz"
+  file="$name--$version.$os.bottle.tar.gz"
   if ! digest="$(awk -v file="./$file" '$2 == file {print $1}' "$destination/SHA256SUMS")" ||
     [[ ! "$digest" =~ ^[a-f0-9]{64}$ ]] ||
     ! printf '%s  %s\n' "$digest" "$destination/$file" | shasum -a 256 -c --status; then

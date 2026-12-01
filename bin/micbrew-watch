@@ -46,10 +46,14 @@ def gh_json(args: list[str]):
     return json.loads(out)
 
 
-def latest_run_id(repo: str) -> str:
-    runs = gh_json(["run", "list", "--repo", repo, "--limit", "1", "--json", "databaseId"])
+def latest_run_id(repo: str, workflow: str | None = None) -> str:
+    cmd = ["run", "list", "--repo", repo, "--limit", "1", "--json", "databaseId"]
+    if workflow:
+        cmd.extend(["--workflow", workflow])
+    runs = gh_json(cmd)
     if not runs:
-        raise RuntimeError(f"No workflow runs found for {repo}")
+        scope = f"{repo} ({workflow})" if workflow else repo
+        raise RuntimeError(f"No workflow runs found for {scope}")
     return str(runs[0]["databaseId"])
 
 
@@ -126,9 +130,10 @@ def render(repo: str, run_id: str, interval: int) -> tuple[str, bool]:
 
     now_local = dt.datetime.now().strftime("%H:%M:%S")
     run_num = run.get("run_number", "?")
+    run_name = run.get("name") or "micbrew"
     run_status = run.get("conclusion") or run.get("status", "")
     lines = [
-        f"{BOLD}micbrew · Run #{run_num}{RESET} {DIM}({run_id}){RESET}  [{run_status}]  {DIM}{now_local}{RESET}",
+        f"{BOLD}{run_name} · Run #{run_num}{RESET} {DIM}({run_id}){RESET}  [{run_status}]  {DIM}{now_local}{RESET}",
         f"{GREEN}✓ {counts['ok']} ok{RESET}   {YELLOW}● {counts['run']} running{RESET}   {DIM}○ {counts['queue']} queued{RESET}   {RED}✗ {counts['fail']} failed{RESET}",
         f"{DIM}{'─' * 62}{RESET}",
     ]
@@ -161,11 +166,17 @@ def main() -> int:
     )
     parser.add_argument("run_id", nargs="?", help="Workflow run ID (defaults to the latest run)")
     parser.add_argument("--repo", default=DEFAULT_REPO, help=f"GitHub repository (default: {DEFAULT_REPO})")
+    parser.add_argument("--workflow", default=None, help="Filter latest run by workflow filename (e.g. bottle.yml, bottle-tahoe.yml)")
+    parser.add_argument("--os", choices=("sequoia", "tahoe"), default=None, help="Shortcut for --workflow (sequoia -> bottle.yml, tahoe -> bottle-tahoe.yml)")
     parser.add_argument("--interval", type=int, default=15, help="Refresh interval in seconds (default: 15)")
     parser.add_argument("--once", action="store_true", help="Print the table once and exit")
     args = parser.parse_args()
 
-    run_id = args.run_id or latest_run_id(args.repo)
+    workflow = args.workflow
+    if not workflow and args.os:
+        workflow = "bottle-tahoe.yml" if args.os == "tahoe" else "bottle.yml"
+
+    run_id = args.run_id or latest_run_id(args.repo, workflow=workflow)
     while True:
         try:
             frame, done = render(args.repo, run_id, args.interval)

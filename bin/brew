@@ -9,9 +9,14 @@ case "$mode" in
   *) exec "$brew_path" "$@" ;;
 esac
 
-if [[ "$(uname -m)" != x86_64 || "$(sw_vers -productVersion)" != 15.* ]]; then
+if [[ "$(uname -m 2>/dev/null || true)" != x86_64 ]]; then
   exec "$brew_path" "$@"
 fi
+case "$(sw_vers -productVersion 2>/dev/null || true)" in
+  15.*) export MICBREW_OS=sequoia ;;
+  26.*) export MICBREW_OS=tahoe ;;
+  *) exec "$brew_path" "$@" ;;
+esac
 
 shift
 # Leave explicit options and paths to Homebrew, including --dry-run and --build-from-source.

@@ -8,6 +8,7 @@ import re
 import sys
 
 FORMULA_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9+_.-]*(@[0-9][0-9.]*)?$")
+SUPPORTED_OS_TAGS = ("sequoia", "tahoe")
 
 
 def validate_formula_name(name: str) -> str:
@@ -16,11 +17,18 @@ def validate_formula_name(name: str) -> str:
     return name
 
 
-def resolve_sequoia_formula(formula_obj: dict | None) -> dict:
-    """Overlay Intel Sequoia variation fields over top-level Homebrew API metadata."""
+def validate_os_tag(os_tag: str) -> str:
+    if os_tag not in SUPPORTED_OS_TAGS:
+        raise ValueError(f"Unsupported macOS bottle tag: {os_tag!r}")
+    return os_tag
+
+
+def resolve_os_formula(formula_obj: dict | None, os_tag: str = "sequoia") -> dict:
+    """Overlay Intel macOS variation fields over top-level Homebrew API metadata."""
+    validate_os_tag(os_tag)
     if not formula_obj:
         return {}
-    variation = (formula_obj.get("variations") or {}).get("sequoia")
+    variation = (formula_obj.get("variations") or {}).get(os_tag)
     if not isinstance(variation, dict):
         return formula_obj
     merged = dict(formula_obj)
@@ -36,9 +44,14 @@ def resolve_sequoia_formula(formula_obj: dict | None) -> dict:
     return merged
 
 
-def bottle_artifact_name(formula_obj: dict) -> str | None:
+def resolve_sequoia_formula(formula_obj: dict | None) -> dict:
+    return resolve_os_formula(formula_obj, os_tag="sequoia")
+
+
+def bottle_artifact_name(formula_obj: dict, os_tag: str = "sequoia") -> str | None:
     """Compute the exact artifact name matching lib/bottle.sh's bottle_identity."""
-    resolved = resolve_sequoia_formula(formula_obj)
+    os_tag = validate_os_tag(os_tag)
+    resolved = resolve_os_formula(formula_obj, os_tag=os_tag)
     name = resolved.get("name")
     versions = resolved.get("versions") or {}
     stable = versions.get("stable")
@@ -57,11 +70,11 @@ def bottle_artifact_name(formula_obj: dict) -> str | None:
     compact = json.dumps(source, separators=(",", ":"), ensure_ascii=False)
     digest = hashlib.sha256(compact.encode("utf-8")).hexdigest()[:12]
     version = f"{stable}_{revision}" if revision > 0 else str(stable)
-    return f"{name}-{version}-{digest}-sequoia-intel-bottle"
+    return f"{name}-{version}-{digest}-{os_tag}-intel-bottle"
 
 
-def formula_deps(formula_obj: dict | None) -> set[str]:
-    resolved = resolve_sequoia_formula(formula_obj)
+def formula_deps(formula_obj: dict | None, os_tag: str = "sequoia") -> set[str]:
+    resolved = resolve_os_formula(formula_obj, os_tag=os_tag)
     if not resolved:
         return set()
     deps = set(resolved.get("dependencies") or [])
@@ -77,7 +90,9 @@ def plan_waves(
     skip_existing: bool = True,
     max_waves: int = 6,
     durations: dict[str, float] | None = None,
+    os_tag: str = "sequoia",
 ) -> dict:
+    os_tag = validate_os_tag(os_tag)
     configured_set = {validate_formula_name(n) for n in configured}
     durations = durations or {}
     skipped: list[str] = []
@@ -89,14 +104,14 @@ def plan_waves(
         obj = api_by_name.get(name)
         if not obj:
             return False
-        artifact = bottle_artifact_name(obj)
+        artifact = bottle_artifact_name(obj, os_tag=os_tag)
         return artifact is not None and artifact in live_artifacts
 
     if requested_formula:
         req = validate_formula_name(requested_formula)
         to_build: set[str] = {req}
         # Pull in transitive missing dependencies that are tracked in formulae.json.
-        stack = list(formula_deps(api_by_name.get(req)))
+        stack = list(formula_deps(api_by_name.get(req), os_tag=os_tag))
         visited: set[str] = {req}
         while stack:
             dep = stack.pop()
@@ -108,7 +123,7 @@ def plan_waves(
                     skipped.append(dep)
                 else:
                     to_build.add(dep)
-            stack.extend(formula_deps(api_by_name.get(dep)) - visited)
+            stack.extend(formula_deps(api_by_name.get(dep), os_tag=os_tag) - visited)
     else:
         to_build = set()
         for name in sorted(configured_set):
@@ -132,7 +147,7 @@ def plan_waves(
             return reachable_cache[node]
         seen: set[str] = set()
         found: set[str] = set()
-        stack = list(formula_deps(api_by_name.get(node)))
+        stack = list(formula_deps(api_by_name.get(node), os_tag=os_tag))
         while stack:
             cur = stack.pop()
             if cur in seen or cur == node:
@@ -141,7 +156,7 @@ def plan_waves(
             if cur in to_build:
                 found.add(cur)
             else:
-                stack.extend(formula_deps(api_by_name.get(cur)) - seen)
+                stack.extend(formula_deps(api_by_name.get(cur), os_tag=os_tag) - seen)
         reachable_cache[node] = found
         return found
 
@@ -190,6 +205,7 @@ def main() -> int:
     parser.add_argument("--skip-existing", action="store_true")
     parser.add_argument("--max-waves", type=int, default=6)
     parser.add_argument("--durations-file", default="")
+    parser.add_argument("--os", choices=SUPPORTED_OS_TAGS, default="sequoia")
     args = parser.parse_args()
 
     with open(args.formulae_file, encoding="utf-8") as fh:
@@ -223,6 +239,7 @@ def main() -> int:
         skip_existing=args.skip_existing,
         max_waves=args.max_waves,
         durations=durations,
+        os_tag=args.os,
     )
 
     total = sum(len(w) for w in result["waves"])
