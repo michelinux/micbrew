@@ -107,7 +107,7 @@ runs:
         fi
 
         deps="$(brew deps --include-build "$target")"
-        for dep in gettext gdbm; do
+        for dep in gettext gdbm aom dav1d lzo; do
           if [[ "$FORMULA" != "$dep" && -n "$(brew list --versions "$dep")" ]] &&
             ! grep -Fxq -- "$dep" <<< "$deps"; then
             # Unlink pre-installed optional libs not declared by the formula so
