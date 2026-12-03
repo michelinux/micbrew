@@ -4,11 +4,11 @@ This project aims at providing precompiled Intel Homebrew bottles for large pack
 
 ### Context
 
-Starting September 2026, Homebrew has stopped building precompiled bottles for Intel Macs and new versions of macOS only works on ARM CPUs, aka Apple Silicon.
+Since September 2026, Homebrew has stopped building precompiled bottles for Intel Macs, and new versions of macOS only work on ARM CPUs, aka Apple Silicon.
 
-Once can still install Homebrew _bottles_ on Intel Macs, but they need to be built from source code. A new version of `llvm` may take several hours. Keeping a developer machine updated become challenging. 
+One can still install Homebrew _bottles_ on Intel Macs, but they need to be built from source code. A new version of `llvm` may take several hours. Keeping a developer machine updated becomes challenging.
 
-Despite that, many Intel Macs are stubbornly insisting into working perfectly fine and wiil be receiving security updates until 2028.
+Despite that, many Intel Macs are stubbornly insisting on working perfectly fine and will be receiving security updates until 2028.
 
 ### Installation
 
@@ -22,11 +22,11 @@ then open a new terminal and start :beer: `brew`ing.
 
 > [!important]
 >
-> You need to be signed in to downloads the bottles, as they are published as Github Actions Artifacts. Remember to run `gh auth login`.
+> You need to be signed in to download the bottles, as they are published as GitHub Actions Artifacts. Remember to run `gh auth login`.
 
 ### How it works
 
-The micbrew wrapper downloads bottles into a temporary directory, verifies theirSHA-256 checksum, and **passes the `.bottle.tar.gz` path directly to `/usr/local/bin/brew`**. The handoff is an explicit local-file install. Homebrew pours the bottle under the original `homebrew/core` formula name and writes its normal install receipt. micbrew then deletes the temporary download.
+The micbrew wrapper downloads bottles into a temporary directory, verifies their SHA-256 checksum, and **passes the `.bottle.tar.gz` path directly to `/usr/local/bin/brew`**. The handoff is an explicit local-file install. Homebrew pours the bottle under the original `homebrew/core` formula name and writes its normal install receipt. micbrew then deletes the temporary download.
 
 The project has two parts.
 
@@ -35,7 +35,7 @@ The project has two parts.
 
 > [!NOTE]
 >
-> For the moment there is no self update of the script, but you can do it by just rerunning the `curl` command above.
+> For the moment there is no self-update for the script, but you can update it by just rerunning the `curl` command above.
 
 #### The fallback mechanism
 
@@ -45,19 +45,19 @@ You can deactivate the fallback mechanism for single bottles by adding them to y
 
 #### Available precompiled bottles
 
-The list of all available packages is in [`formulae.json`](formulae.json). It does not contain all the bottles available through `brew` because the aim here is not to provide ***all*** precompiled bottles, but to save time. Hence here you will find **only the packages that take long time to compile** and their dependencies.
+The list of all available packages is in [`formulae.json`](formulae.json). It does not contain all the bottles available through `brew` because the aim here is not to provide ***all*** precompiled bottles, but to save time. Hence here you will find **only the packages that take a long time to compile** and their dependencies.
 
-For example `llvm` takes many hours to compile, the compilation often fails and needs to start again. Other small packages that would take a couple of minutes to compile, will still be installed from source code on your machine.
+For example, `llvm` takes many hours to compile, and the compilation often fails and needs to start again. Other small packages that would take a couple of minutes to compile will still be installed from source code on your machine.
 
 #### How builds are made
 
-The Github Builders run every 8 hours for each version of macOS (Sequoia and Tahoe). At each run they:
+The GitHub Builders run every 8 hours for each version of macOS (Sequoia and Tahoe). At each run they:
 
 - Identify which formulae have been updated in Homebrew
 - Build a dependency tree for the formulae that need building
-- Build the formulae in waves: each wave only builds packages that already have all their dependecies satisfied by previous waves.
+- Build the formulae in waves: each wave only builds packages that already have all their dependencies satisfied by previous waves.
 
-Github provides for free 5 concurrent runners on public repositories. When a single run takes longer than 8 hours, the next run is skipped.
+GitHub provides 5 concurrent runners for free on public repositories. When a single run takes longer than 8 hours, the next run is skipped.
 
 ### Contribution
 
@@ -80,21 +80,19 @@ If you answered **yes** to one of the two questions, feel free to submit a PR to
 
 #### A timeline
 
-* With the release of version 7, Homebrew has stopped building new precompiled packages ("bottles") for Intel Macs starting **13 September 2026**. 
+* With the release of version 7, Homebrew stopped building new precompiled packages ("bottles") for Intel Macs starting **13 September 2026**. 
 * Apple also stopped new releases of macOS for Intel architecture ***one day later*** with the release of Golden Gate. 
-* Older versions of macOS will continue to receive security updates for three years since the original release date. This means that there will be Intel Macs still officially supported by Apple until **September 2028**. In stopping the support two years earlier for those computers.
-* We can expect that Github will continue to provide, depending on their kind heart:
+* Older versions of macOS will continue to receive security updates for three years from their original release date. This means that there will be Intel Macs still officially supported by Apple until **September 2028**.
+* We can expect that GitHub will continue to provide, depending on their kind heart:
   * Intel Sequoia builders `macos-15-intel` until September 2027
   * Intel Tahoe builders `macos-26-intel` until September 2028
-* However, Homebrew is plans to remove Intel support in or after September 2027 [^1]
+* However, Homebrew plans to remove Intel support in or after September 2027. [^1]
 
-#### Is it really worth?
+#### Is it really worth it?
 
-Yes, even just for my single machine. However, if we take the [Apple’s macOS Tahoe compatibility list](https://support.apple.com/en-us/122867) (skip Sequoia for simplicity), there are 4 Intel models, not many which should account for ~7M machines shipped. As the good Mike McQuaid estimates, 2% to 4% of Mac users are also using Homebrew. [^1]
+Yes, even just for my single machine. However, if we take [Apple’s macOS Tahoe compatibility list](https://support.apple.com/en-us/122867) (skipping Sequoia for simplicity), there are 4 Intel models—not many—which should account for ~7M machines shipped. As the good Mike McQuaid estimates, 2% to 4% of Mac users are also using Homebrew. [^2]
 
 That means that there are at least a hundred thousand machines (between 140K and 280K) that could benefit from prebuilt Intel packages.
-
-Apple’s macOS Tahoe compatibility lista quick estimate puts that there are 
 
 [^1]: [Homebrew support tiers](https://docs.brew.sh/Support-Tiers). One could say that Homebrew is more Catholic than the Pope.
 

@@ -40,7 +40,7 @@ Apple introduced the M1 Pro and M1 Max MacBook Pros in October 2021, retired the
 · [27-inch iMac discontinuation](https://www.macrumors.com/2022/03/08/apple-discontinues-27-inch-imac/)
 · [Mac Pro launch](https://www.apple.com/newsroom/2023/06/apple-unveils-new-mac-studio-and-brings-apple-silicon-to-mac-pro/)
 
-These numbers get a slightly larger because of the temeraries that are extending the life of even older machines thank to the [OpenCore Legacy Patcher](https://dortania.github.io/OpenCore-Legacy-Patcher/).
+These numbers get slightly larger because of the daredevils who are extending the life of even older machines thanks to the [OpenCore Legacy Patcher](https://dortania.github.io/OpenCore-Legacy-Patcher/).
 
 ### How common is Homebrew on Macs?
 
