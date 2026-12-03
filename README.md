@@ -7,11 +7,13 @@ GitHub's standard `macos-15-intel` runner is free for public repositories.
 
 ## Scheduled builds
 
-On the default branch of a GitHub repository with Actions enabled, the workflow
-checks the stable formulae listed in [formulae.json](formulae.json) daily at
-05:23 UTC. The list includes `go` and `llvm`. Add or remove canonical `homebrew/core`
-names to control which packages GitHub builds. A formula builds when there is
-no live bottle artifact for the current stable source and formula revision.
+On the default branch of a GitHub repository with Actions enabled, the Sequoia
+and Tahoe workflows check the stable formulae in [formulae.json](formulae.json)
+every eight hours. Sequoia checks at 05:23, 13:23, and 21:23 UTC. Tahoe checks at
+01:23, 09:23, and 17:23 UTC. The list includes `go` and `llvm`. Add or remove
+canonical `homebrew/core` names to control which packages GitHub builds.
+A formula builds when there is no live bottle artifact for the current stable
+source and formula revision.
 Failed builds retry at the next check, and expired artifacts can be rebuilt.
 GitHub can disable scheduled workflows in public repositories after 60 days
 without repository activity.

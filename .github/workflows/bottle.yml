@@ -3,7 +3,7 @@ run-name: Build an Intel Homebrew bottle (${{ inputs.formula || 'configured list
 
 on:
   schedule:
-    - cron: '23 5 * * *'
+    - cron: '23 5,13,21 * * *'
   workflow_dispatch:
     inputs:
       formula:
