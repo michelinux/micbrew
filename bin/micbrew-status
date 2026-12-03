@@ -1,0 +1,834 @@
+#!/usr/bin/env python3
+"""Show micbrew bottle availability compared to Homebrew and active CI runs."""
+
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import datetime as dt
+import gzip
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+import urllib.request
+
+DEFAULT_REPO = "michelinux/micbrew"
+HOMEBREW_API_URL = "https://formulae.brew.sh/api/formula.json"
+SUPPORTED_OS_TAGS = ("sequoia", "tahoe")
+ACTIVE_RUN_STATUSES = {"in_progress", "queued", "waiting", "requested", "pending"}
+
+JOB_NAME_RE = re.compile(r"^(?:wave-(\d+)|bottle)\s*\((.+)\)$")
+UNEXPANDED_WAVE_RE = re.compile(r"^wave-(\d+)$")
+ARTIFACT_RE = re.compile(r"^(?P<stem>.+)-(?P<digest>[0-9a-f]{12})-(?P<os>sequoia|tahoe)-intel-bottle$")
+
+UPSTREAM_BOTTLE_PATTERNS = {
+    "sequoia": re.compile(
+        r"^(all|sequoia|sonoma|ventura|monterey|big_sur|catalina|mojave|high_sierra|sierra|el_capitan|yosemite)$"
+    ),
+    "tahoe": re.compile(
+        r"^(all|tahoe|sequoia|sonoma|ventura|monterey|big_sur|catalina|mojave|high_sierra|sierra|el_capitan|yosemite)$"
+    ),
+}
+
+
+def load_plan_waves():
+    plan_waves_path = Path(__file__).resolve().parent.parent / "lib" / "plan-waves.py"
+    if not plan_waves_path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("micbrew_plan_waves", plan_waves_path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_PLAN_WAVES = load_plan_waves()
+
+
+def resolve_os_formula(formula_obj: dict | None, os_tag: str) -> dict:
+    if _PLAN_WAVES is not None:
+        return _PLAN_WAVES.resolve_os_formula(formula_obj, os_tag=os_tag)
+    if not formula_obj:
+        return {}
+    variation = (formula_obj.get("variations") or {}).get(os_tag)
+    if not isinstance(variation, dict):
+        return formula_obj
+    merged = dict(formula_obj)
+    merged.update(variation)
+    for key in ("urls", "versions"):
+        if isinstance(formula_obj.get(key), dict) and isinstance(variation.get(key), dict):
+            nested = dict(formula_obj[key])
+            nested.update(variation[key])
+            merged[key] = nested
+    return merged
+
+
+def bottle_artifact_name(formula_obj: dict, os_tag: str) -> str | None:
+    if _PLAN_WAVES is not None:
+        return _PLAN_WAVES.bottle_artifact_name(formula_obj, os_tag=os_tag)
+    resolved = resolve_os_formula(formula_obj, os_tag=os_tag)
+    name = resolved.get("name")
+    stable = (resolved.get("versions") or {}).get("stable")
+    stable_url = (resolved.get("urls") or {}).get("stable")
+    if not name or stable is None or stable_url is None:
+        return None
+    revision = resolved.get("revision") or 0
+    version_scheme = resolved.get("version_scheme") or 0
+    source = {
+        "version": stable,
+        "revision": revision,
+        "version_scheme": version_scheme,
+        "source": stable_url,
+    }
+    compact = json.dumps(source, separators=(",", ":"), ensure_ascii=False)
+    digest = hashlib.sha256(compact.encode("utf-8")).hexdigest()[:12]
+    version = f"{stable}_{revision}" if revision > 0 else str(stable)
+    return f"{name}-{version}-{digest}-{os_tag}-intel-bottle"
+
+
+def formula_version(formula_obj: dict | None, os_tag: str) -> str | None:
+    resolved = resolve_os_formula(formula_obj, os_tag=os_tag)
+    stable = (resolved.get("versions") or {}).get("stable")
+    if stable is None:
+        return None
+    revision = resolved.get("revision") or 0
+    return f"{stable}_{revision}" if revision > 0 else str(stable)
+
+
+def has_upstream_bottle(formula_obj: dict | None, os_tag: str) -> bool:
+    resolved = resolve_os_formula(formula_obj, os_tag=os_tag)
+    files = ((resolved.get("bottle") or {}).get("stable") or {}).get("files") or {}
+    pattern = UPSTREAM_BOTTLE_PATTERNS[os_tag]
+    return any(pattern.match(k) for k in files)
+
+
+def detect_os_tag() -> str:
+    env_os = os.environ.get("MICBREW_OS", "").strip()
+    if env_os in SUPPORTED_OS_TAGS:
+        return env_os
+    if platform.system() == "Darwin" and platform.machine() == "x86_64":
+        try:
+            ver = subprocess.check_output(
+                ["sw_vers", "-productVersion"], text=True, stderr=subprocess.DEVNULL
+            ).strip()
+            if ver.startswith("15."):
+                return "sequoia"
+            if ver.startswith("26."):
+                return "tahoe"
+        except Exception:
+            pass
+    return "sequoia"
+
+
+def parse_ts(ts: str | None) -> dt.datetime | None:
+    if not ts or ts.startswith("0001-"):
+        return None
+    return dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+def fmt_dur(start: dt.datetime | None, end: dt.datetime | None = None, now: dt.datetime | None = None) -> str:
+    if not start:
+        return ""
+    ref = end or now or dt.datetime.now(dt.timezone.utc)
+    secs = max(0, int((ref - start).total_seconds()))
+    h, rem = divmod(secs, 3600)
+    m, s = divmod(rem, 60)
+    if h:
+        return f"{h}h{m:02d}m"
+    if m:
+        return f"{m}m{s:02d}s"
+    return f"{s}s"
+
+
+def fmt_age(ts: dt.datetime | None, now: dt.datetime | None = None) -> str:
+    if not ts:
+        return ""
+    ref = now or dt.datetime.now(dt.timezone.utc)
+    secs = max(0, int((ref - ts).total_seconds()))
+    if secs < 60:
+        return f"{secs}s ago"
+    mins = secs // 60
+    if mins < 60:
+        return f"{mins}m ago"
+    hours = mins // 60
+    if hours < 48:
+        return f"{hours}h ago"
+    days = hours // 24
+    return f"{days}d ago"
+
+
+def gh_json(args: list[str]):
+    out = subprocess.check_output(["gh", *args], text=True, stderr=subprocess.PIPE)
+    return json.loads(out)
+
+
+def load_formulae(repo: str, formulae_file: str | None) -> list[str]:
+    if formulae_file:
+        path = Path(formulae_file)
+        with path.open(encoding="utf-8") as fh:
+            data = json.load(fh)
+    else:
+        default_path = Path(__file__).resolve().parent.parent / "formulae.json"
+        if default_path.is_file():
+            with default_path.open(encoding="utf-8") as fh:
+                data = json.load(fh)
+        else:
+            raw = subprocess.check_output(
+                ["gh", "api", "-H", "Accept: application/vnd.github.raw+json", f"repos/{repo}/contents/formulae.json"],
+                text=True,
+                stderr=subprocess.PIPE,
+            )
+            data = json.loads(raw)
+    if not isinstance(data, list) or not all(isinstance(x, str) for x in data):
+        raise ValueError("formulae.json must contain a JSON array of formula names")
+    return sorted(set(data))
+
+
+def load_homebrew_api(api_file: str | None) -> dict[str, dict]:
+    if api_file:
+        with open(api_file, encoding="utf-8") as fh:
+            api_list = json.load(fh)
+    else:
+        try:
+            raw = subprocess.check_output(
+                [
+                    "curl",
+                    "-fsSL",
+                    "--compressed",
+                    "--retry",
+                    "3",
+                    "-A",
+                    "micbrew-status",
+                    HOMEBREW_API_URL,
+                ],
+                stderr=subprocess.PIPE,
+            )
+            api_list = json.loads(raw.decode("utf-8"))
+        except FileNotFoundError:
+            req = urllib.request.Request(
+                HOMEBREW_API_URL,
+                headers={"Accept-Encoding": "gzip", "User-Agent": "micbrew-status"},
+            )
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                raw = resp.read()
+                if resp.headers.get("Content-Encoding") == "gzip" or raw[:2] == b"\x1f\x8b":
+                    raw = gzip.decompress(raw)
+            api_list = json.loads(raw.decode("utf-8"))
+    return {
+        item["name"]: item
+        for item in api_list
+        if isinstance(item, dict) and isinstance(item.get("name"), str)
+    }
+
+
+def load_artifacts(repo: str, os_tag: str, artifacts_file: str | None) -> list[dict]:
+    if artifacts_file:
+        with open(artifacts_file, encoding="utf-8") as fh:
+            raw = json.load(fh)
+        if isinstance(raw, list) and raw and isinstance(raw[0], dict) and "artifacts" in raw[0]:
+            items = [a for page in raw for a in page.get("artifacts", [])]
+        elif isinstance(raw, dict) and "artifacts" in raw:
+            items = raw["artifacts"]
+        elif isinstance(raw, list):
+            items = raw
+        else:
+            items = []
+    else:
+        pages = gh_json(["api", "--method", "GET", "--paginate", "--slurp", f"repos/{repo}/actions/artifacts", "-f", "per_page=100"])
+        items = [a for page in pages for a in page.get("artifacts", [])]
+
+    suffix = f"-{os_tag}-intel-bottle"
+    live: list[dict] = []
+    for art in items:
+        if not isinstance(art, dict):
+            continue
+        if art.get("expired") is True:
+            continue
+        name = art.get("name") or ""
+        if not name.endswith(suffix):
+            continue
+        wf_run = art.get("workflow_run") or {}
+        if wf_run.get("id") is None:
+            continue
+        if wf_run.get("head_repository_id") != wf_run.get("repository_id"):
+            continue
+        live.append(art)
+    return live
+
+
+def fetch_run_jobs(repo: str, run_id: int | str) -> list[dict]:
+    pages = gh_json(["api", "--paginate", "--slurp", f"repos/{repo}/actions/runs/{run_id}/jobs"])
+    return [j for page in pages for j in page.get("jobs", [])]
+
+
+def load_workflow_runs(repo: str, workflow: str) -> tuple[list[dict], dict | None]:
+    data = gh_json(["api", f"repos/{repo}/actions/workflows/{workflow}/runs?per_page=10"])
+    runs = data.get("workflow_runs") or []
+    active_runs: list[dict] = []
+    last_completed: dict | None = None
+    for run in runs:
+        st = run.get("status") or ""
+        if st in ACTIVE_RUN_STATUSES:
+            active_runs.append(run)
+        elif st == "completed" and last_completed is None:
+            last_completed = run
+
+    # Fetch jobs for active runs and latest completed run in parallel.
+    runs_to_fetch = list(active_runs)
+    if last_completed is not None:
+        runs_to_fetch.append(last_completed)
+
+    if runs_to_fetch:
+        with ThreadPoolExecutor(max_workers=min(4, len(runs_to_fetch))) as pool:
+            futures = {run["id"]: pool.submit(fetch_run_jobs, repo, run["id"]) for run in runs_to_fetch}
+            for run in runs_to_fetch:
+                run["_jobs"] = futures[run["id"]].result()
+
+    return active_runs, last_completed
+
+
+def job_step_name(job: dict) -> str:
+    status = job.get("status")
+    conclusion = job.get("conclusion")
+    if status == "in_progress":
+        for st in job.get("steps") or []:
+            if st.get("status") == "in_progress":
+                return st.get("name", "")
+    if conclusion == "failure":
+        for st in job.get("steps") or []:
+            if st.get("conclusion") == "failure":
+                return st.get("name", "")
+    return ""
+
+
+def index_artifacts(
+    artifacts: list[dict], known_formulae: set[str], os_tag: str
+) -> tuple[dict[str, dict], dict[str, dict]]:
+    """Return (exact_by_artifact_name, newest_by_formula_name)."""
+    exact: dict[str, dict] = {}
+    by_formula: dict[str, dict] = {}
+
+    # Sort known formula names longest-first so e.g. 'docker-compose' matches before 'docker'.
+    sorted_names = sorted(known_formulae, key=len, reverse=True)
+
+    for art in artifacts:
+        name = art["name"]
+        created = art.get("created_at") or ""
+        prev_exact = exact.get(name)
+        if prev_exact is None or created > (prev_exact.get("created_at") or ""):
+            exact[name] = art
+
+        m = ARTIFACT_RE.match(name)
+        if not m or m.group("os") != os_tag:
+            continue
+        stem = m.group("stem")
+        matched_formula = None
+        matched_version = None
+        for fname in sorted_names:
+            prefix = fname + "-"
+            if stem.startswith(prefix):
+                matched_formula = fname
+                matched_version = stem[len(prefix) :]
+                break
+        if matched_formula is None:
+            continue
+
+        entry = {**art, "_version": matched_version, "_digest": m.group("digest")}
+        prev = by_formula.get(matched_formula)
+        if prev is None or created > (prev.get("created_at") or ""):
+            by_formula[matched_formula] = entry
+
+    return exact, by_formula
+
+
+def index_run_jobs(
+    active_runs: list[dict], last_completed: dict | None
+) -> tuple[dict[str, dict], dict[str, dict], dict]:
+    """Return (active_jobs_by_formula, last_failed_by_formula, run_summary)."""
+    active_by_formula: dict[str, dict] = {}
+    has_unexpanded_waves = False
+    planning_in_progress = False
+
+    # Prefer the most recent active run if multiple exist.
+    for run in active_runs:
+        run_num = run.get("run_number")
+        run_id = run.get("id")
+        for job in run.get("_jobs") or []:
+            jname = job.get("name") or ""
+            if jname == "select-formulae":
+                if job.get("status") in ACTIVE_RUN_STATUSES:
+                    planning_in_progress = True
+                continue
+            if UNEXPANDED_WAVE_RE.match(jname):
+                if job.get("status") in ACTIVE_RUN_STATUSES:
+                    has_unexpanded_waves = True
+                continue
+            m = JOB_NAME_RE.match(jname)
+            if not m:
+                continue
+            wave_num = m.group(1)
+            formula = m.group(2)
+            if formula in active_by_formula:
+                continue
+            active_by_formula[formula] = {
+                "run_id": run_id,
+                "run_number": run_num,
+                "wave": f"wave-{wave_num}" if wave_num is not None else "bottle",
+                "status": job.get("status") or "",
+                "conclusion": job.get("conclusion") or "",
+                "started_at": job.get("started_at"),
+                "completed_at": job.get("completed_at"),
+                "step": job_step_name(job),
+            }
+
+    last_failed_by_formula: dict[str, dict] = {}
+    if last_completed is not None:
+        run_num = last_completed.get("run_number")
+        run_id = last_completed.get("id")
+        for job in last_completed.get("_jobs") or []:
+            if job.get("conclusion") != "failure":
+                continue
+            m = JOB_NAME_RE.match(job.get("name") or "")
+            if not m:
+                continue
+            wave_num = m.group(1)
+            formula = m.group(2)
+            last_failed_by_formula[formula] = {
+                "run_id": run_id,
+                "run_number": run_num,
+                "wave": f"wave-{wave_num}" if wave_num is not None else "bottle",
+                "status": job.get("status") or "",
+                "conclusion": "failure",
+                "started_at": job.get("started_at"),
+                "completed_at": job.get("completed_at"),
+                "step": job_step_name(job),
+            }
+
+    run_summary = {
+        "active_runs": [
+            {
+                "id": r.get("id"),
+                "run_number": r.get("run_number"),
+                "status": r.get("status"),
+                "display_title": r.get("display_title") or r.get("name") or "",
+                "created_at": r.get("created_at"),
+            }
+            for r in active_runs
+        ],
+        "last_completed_run": (
+            {
+                "id": last_completed.get("id"),
+                "run_number": last_completed.get("run_number"),
+                "conclusion": last_completed.get("conclusion"),
+                "display_title": last_completed.get("display_title") or last_completed.get("name") or "",
+                "updated_at": last_completed.get("updated_at") or last_completed.get("created_at"),
+            }
+            if last_completed
+            else None
+        ),
+        "planning_in_progress": planning_in_progress,
+        "has_unexpanded_waves": has_unexpanded_waves,
+    }
+    return active_by_formula, last_failed_by_formula, run_summary
+
+
+def build_report(
+    configured: list[str],
+    api_by_name: dict[str, dict],
+    artifacts: list[dict],
+    active_runs: list[dict],
+    last_completed: dict | None,
+    os_tag: str,
+    repo: str,
+    workflow: str,
+) -> dict:
+    known_formulae = set(configured) | set(api_by_name.keys())
+    exact_artifacts, latest_by_formula = index_artifacts(artifacts, known_formulae, os_tag)
+    active_jobs, last_failed, run_summary = index_run_jobs(active_runs, last_completed)
+
+    packages: list[dict] = []
+    counts = {
+        "total": len(configured),
+        "available": 0,
+        "behind": 0,
+        "building": 0,
+        "queued": 0,
+        "failed": 0,
+        "outdated": 0,
+        "unbuilt": 0,
+        "unknown": 0,
+    }
+
+    for name in configured:
+        api_obj = api_by_name.get(name)
+        hb_ver = formula_version(api_obj, os_tag) if api_obj else None
+        expected_art = bottle_artifact_name(api_obj, os_tag) if api_obj else None
+        upstream_bottle = has_upstream_bottle(api_obj, os_tag) if api_obj else False
+
+        older = latest_by_formula.get(name)
+        micbrew_ver = older["_version"] if older else None
+        micbrew_created = older.get("created_at") if older else None
+
+        if api_obj is None or expected_art is None or hb_ver is None:
+            counts["unknown"] += 1
+            packages.append(
+                {
+                    "name": name,
+                    "status": "unknown",
+                    "homebrew_version": None,
+                    "micbrew_version": micbrew_ver,
+                    "upstream_bottle": False,
+                }
+            )
+            continue
+
+        exact = exact_artifacts.get(expected_art)
+        if exact is not None:
+            counts["available"] += 1
+            packages.append(
+                {
+                    "name": name,
+                    "status": "available",
+                    "homebrew_version": hb_ver,
+                    "micbrew_version": hb_ver,
+                    "artifact_name": expected_art,
+                    "created_at": exact.get("created_at"),
+                    "expires_at": exact.get("expires_at"),
+                    "upstream_bottle": upstream_bottle,
+                }
+            )
+            continue
+
+        # Left behind compared to Homebrew.
+        counts["behind"] += 1
+        ajob = active_jobs.get(name)
+        fjob = last_failed.get(name)
+
+        entry: dict = {
+            "name": name,
+            "homebrew_version": hb_ver,
+            "micbrew_version": micbrew_ver,
+            "older_created_at": micbrew_created,
+            "upstream_bottle": upstream_bottle,
+            "in_active_run": False,
+        }
+
+        if ajob is not None:
+            astatus = ajob["status"]
+            aconc = ajob["conclusion"]
+            if astatus == "in_progress":
+                entry["status"] = "building"
+                entry["in_active_run"] = True
+                entry["job"] = ajob
+                counts["building"] += 1
+            elif astatus in ("queued", "waiting", "pending", "requested"):
+                entry["status"] = "queued"
+                entry["in_active_run"] = True
+                entry["job"] = ajob
+                counts["queued"] += 1
+            elif aconc == "failure":
+                entry["status"] = "failed"
+                entry["in_active_run"] = True
+                entry["job"] = ajob
+                counts["failed"] += 1
+            elif aconc == "success":
+                # Job just succeeded in the active run; artifact may still be finalizing.
+                entry["status"] = "building"
+                entry["in_active_run"] = True
+                entry["job"] = {**ajob, "step": ajob["step"] or "finalizing artifact"}
+                counts["building"] += 1
+            else:
+                if older is not None:
+                    entry["status"] = "outdated"
+                    counts["outdated"] += 1
+                else:
+                    entry["status"] = "unbuilt"
+                    counts["unbuilt"] += 1
+        elif fjob is not None:
+            entry["status"] = "failed"
+            entry["job"] = fjob
+            counts["failed"] += 1
+        elif older is not None:
+            entry["status"] = "outdated"
+            counts["outdated"] += 1
+        else:
+            entry["status"] = "unbuilt"
+            counts["unbuilt"] += 1
+
+        packages.append(entry)
+
+    return {
+        "repo": repo,
+        "os": os_tag,
+        "workflow": workflow,
+        "generated_at": dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+        "runs": run_summary,
+        "counts": counts,
+        "packages": packages,
+    }
+
+
+def make_palette(use_color: bool) -> dict[str, str]:
+    if not use_color:
+        return {k: "" for k in ("reset", "bold", "dim", "green", "yellow", "red", "cyan", "magenta")}
+    return {
+        "reset": "\x1b[0m",
+        "bold": "\x1b[1m",
+        "dim": "\x1b[2m",
+        "green": "\x1b[32m",
+        "yellow": "\x1b[33m",
+        "red": "\x1b[31m",
+        "cyan": "\x1b[36m",
+        "magenta": "\x1b[35m",
+    }
+
+
+def truncate(text: str, limit: int = 28) -> str:
+    if len(text) > limit:
+        return text[: limit - 1] + "…"
+    return text
+
+
+def fmt_version_diff(pkg: dict) -> str:
+    hb = pkg.get("homebrew_version") or "?"
+    mb = pkg.get("micbrew_version")
+    if not mb:
+        return f"(none) → {hb}"
+    if mb == hb:
+        return f"{mb} (source changed)"
+    return f"{mb} → {hb}"
+
+
+def render_report(
+    report: dict,
+    *,
+    use_color: bool,
+    only_behind: bool = False,
+    only_available: bool = False,
+    now: dt.datetime | None = None,
+) -> str:
+    c = make_palette(use_color)
+    now = now or dt.datetime.now(dt.timezone.utc)
+    now_local = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    counts = report["counts"]
+    runs = report["runs"]
+
+    lines: list[str] = [
+        f"{c['bold']}micbrew · status{c['reset']} {c['dim']}({report['repo']} · {report['os']}){c['reset']}  {c['dim']}{now_local}{c['reset']}"
+    ]
+
+    # Workflow run summary line
+    active_runs = runs.get("active_runs") or []
+    last_completed = runs.get("last_completed_run")
+    if active_runs:
+        ar = active_runs[0]
+        notes = [ar.get("status") or "active"]
+        if runs.get("planning_in_progress"):
+            notes.append("planning waves")
+        elif runs.get("has_unexpanded_waves"):
+            notes.append("later waves pending")
+        lines.append(
+            f"{c['yellow']}Active run:{c['reset']} #{ar.get('run_number')} ({', '.join(notes)})"
+        )
+    elif last_completed:
+        age = fmt_age(parse_ts(last_completed.get("updated_at")), now=now)
+        conc = last_completed.get("conclusion") or "completed"
+        lines.append(
+            f"{c['dim']}No active run · Last run: #{last_completed.get('run_number')} ({conc}, {age}){c['reset']}"
+        )
+    else:
+        lines.append(f"{c['dim']}No workflow runs found for {report['workflow']}{c['reset']}")
+
+    # Counts summary line
+    summary_parts = [
+        f"{c['green']}✓ {counts['available']}/{counts['total']} available{c['reset']}",
+    ]
+    if counts["behind"] > 0:
+        behind_parts = []
+        if counts["building"]:
+            behind_parts.append(f"{c['yellow']}● {counts['building']} building{c['reset']}")
+        if counts["queued"]:
+            behind_parts.append(f"{c['dim']}○ {counts['queued']} queued{c['reset']}")
+        if counts["failed"]:
+            behind_parts.append(f"{c['red']}✗ {counts['failed']} failed{c['reset']}")
+        if counts["outdated"]:
+            behind_parts.append(f"{c['magenta']}△ {counts['outdated']} outdated{c['reset']}")
+        if counts["unbuilt"]:
+            behind_parts.append(f"{c['dim']}· {counts['unbuilt']} not built yet{c['reset']}")
+        summary_parts.append("   ".join(behind_parts))
+    if counts["unknown"]:
+        summary_parts.append(f"{c['red']}? {counts['unknown']} unknown{c['reset']}")
+
+    lines.append("   ".join(summary_parts))
+    lines.append(f"{c['dim']}{'─' * 72}{c['reset']}")
+
+    pkgs = report["packages"]
+    by_status: dict[str, list[dict]] = {}
+    for p in pkgs:
+        by_status.setdefault(p["status"], []).append(p)
+
+    if not only_available:
+        in_run = by_status.get("building", []) + by_status.get("queued", [])
+        if in_run:
+            lines.append(f"{c['bold']}In current run{c['reset']} {c['dim']}({len(in_run)}){c['reset']}")
+            for p in in_run:
+                job = p.get("job") or {}
+                is_building = p["status"] == "building"
+                icon = f"{c['yellow']}●{c['reset']}" if is_building else f"{c['dim']}○{c['reset']}"
+                vdiff = fmt_version_diff(p)
+                wave = job.get("wave") or ""
+                if is_building:
+                    dur = fmt_dur(parse_ts(job.get("started_at")), parse_ts(job.get("completed_at")), now=now)
+                    step = truncate(job.get("step") or "")
+                    detail = f"{wave:<7} {dur:>7}  {c['cyan']}{step}{c['reset']}" if step else f"{wave:<7} {dur:>7}"
+                else:
+                    detail = f"{wave:<7} {c['dim']}queued{c['reset']}"
+                lines.append(f"  {icon} {p['name']:<20} {vdiff:<26} {detail}")
+            lines.append("")
+
+        failed = by_status.get("failed", [])
+        if failed:
+            lines.append(f"{c['bold']}Failed{c['reset']} {c['dim']}({len(failed)}){c['reset']}")
+            for p in failed:
+                job = p.get("job") or {}
+                vdiff = fmt_version_diff(p)
+                run_ref = f"run #{job.get('run_number')}" if job.get("run_number") else ""
+                step = truncate(job.get("step") or "")
+                step_str = f"  {c['red']}{step}{c['reset']}" if step else ""
+                lines.append(f"  {c['red']}✗{c['reset']} {p['name']:<20} {vdiff:<26} {c['dim']}{run_ref}{c['reset']}{step_str}")
+            lines.append("")
+
+        outdated = by_status.get("outdated", [])
+        if outdated:
+            lines.append(
+                f"{c['bold']}Outdated — older bottle available{c['reset']} {c['dim']}({len(outdated)}){c['reset']}"
+            )
+            for p in outdated:
+                vdiff = fmt_version_diff(p)
+                age = fmt_age(parse_ts(p.get("older_created_at")), now=now)
+                age_str = f"{c['dim']}built {age}{c['reset']}" if age else ""
+                lines.append(f"  {c['magenta']}△{c['reset']} {p['name']:<20} {vdiff:<26} {age_str}")
+            lines.append("")
+
+        unbuilt = by_status.get("unbuilt", [])
+        if unbuilt:
+            lines.append(
+                f"{c['bold']}Not built yet — no live bottle{c['reset']} {c['dim']}({len(unbuilt)}){c['reset']}"
+            )
+            for p in unbuilt:
+                hb = p.get("homebrew_version") or "?"
+                lines.append(f"  {c['dim']}·{c['reset']} {p['name']:<20} {hb}")
+            lines.append("")
+
+        unknown = by_status.get("unknown", [])
+        if unknown:
+            lines.append(
+                f"{c['bold']}Unknown in Homebrew API{c['reset']} {c['dim']}({len(unknown)}){c['reset']}"
+            )
+            for p in unknown:
+                lines.append(f"  {c['red']}?{c['reset']} {p['name']}")
+            lines.append("")
+
+        if counts["behind"] == 0 and counts["unknown"] == 0 and only_behind:
+            lines.append(f"{c['green']}All {counts['total']} configured packages are up to date with Homebrew.{c['reset']}")
+            lines.append("")
+
+    if not only_behind:
+        avail = by_status.get("available", [])
+        lines.append(
+            f"{c['bold']}Available — up to date with Homebrew{c['reset']} {c['dim']}({len(avail)}){c['reset']}"
+        )
+        for p in avail:
+            ver = p.get("homebrew_version") or "?"
+            age = fmt_age(parse_ts(p.get("created_at")), now=now)
+            age_str = f"{c['dim']}built {age}{c['reset']}" if age else ""
+            lines.append(f"  {c['green']}✓{c['reset']} {p['name']:<20} {ver:<26} {age_str}")
+        lines.append("")
+
+    return "\n".join(lines).rstrip()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Show micbrew bottle availability compared to Homebrew and active CI runs."
+    )
+    parser.add_argument("--repo", default=DEFAULT_REPO, help=f"GitHub repository (default: {DEFAULT_REPO})")
+    parser.add_argument(
+        "--os",
+        choices=SUPPORTED_OS_TAGS,
+        default=None,
+        help="Target macOS bottle tag (default: auto-detect on Intel macOS, otherwise sequoia)",
+    )
+    parser.add_argument(
+        "--workflow",
+        default=None,
+        help="Workflow filename (default: bottle.yml for sequoia, bottle-tahoe.yml for tahoe)",
+    )
+    parser.add_argument("--formulae-file", default=None, help="Path to formulae.json (defaults to repo formulae.json)")
+    parser.add_argument("--api-file", default=None, help="Path to local Homebrew formula.json (skips network fetch)")
+    parser.add_argument("--artifacts-file", default=None, help="Path to local GitHub artifacts JSON (skips gh query)")
+    view = parser.add_mutually_exclusive_group()
+    view.add_argument("--behind", action="store_true", help="Show only packages left behind compared to Homebrew")
+    view.add_argument("--available", action="store_true", help="Show only up-to-date available packages")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Output report as JSON")
+    parser.add_argument("--no-color", action="store_true", help="Disable ANSI colors")
+    args = parser.parse_args()
+
+    os_tag = args.os or detect_os_tag()
+    workflow = args.workflow or ("bottle-tahoe.yml" if os_tag == "tahoe" else "bottle.yml")
+
+    try:
+        configured = load_formulae(args.repo, args.formulae_file)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_api = pool.submit(load_homebrew_api, args.api_file)
+            f_art = pool.submit(load_artifacts, args.repo, os_tag, args.artifacts_file)
+            f_runs = pool.submit(load_workflow_runs, args.repo, workflow)
+            api_by_name = f_api.result()
+            artifacts = f_art.result()
+            active_runs, last_completed = f_runs.result()
+    except subprocess.CalledProcessError as exc:
+        stderr = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        err = stderr.strip() or str(exc)
+        cmd = exc.cmd[0] if isinstance(exc.cmd, (list, tuple)) and exc.cmd else "command"
+        print(f"micbrew-status: {cmd} error: {err}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        print(f"micbrew-status: {exc}", file=sys.stderr)
+        return 1
+
+    report = build_report(
+        configured=configured,
+        api_by_name=api_by_name,
+        artifacts=artifacts,
+        active_runs=active_runs,
+        last_completed=last_completed,
+        os_tag=os_tag,
+        repo=args.repo,
+        workflow=workflow,
+    )
+
+    if args.as_json:
+        print(json.dumps(report, indent=2))
+        return 0
+
+    use_color = not args.no_color and sys.stdout.isatty() and "NO_COLOR" not in os.environ
+    print(
+        render_report(
+            report,
+            use_color=use_color,
+            only_behind=args.behind,
+            only_available=args.available,
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

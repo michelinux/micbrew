@@ -107,3 +107,11 @@ Run [bin/micbrew-watch](bin/micbrew-watch) to watch the latest workflow run grou
 ```sh
 ./bin/micbrew-watch
 ```
+
+#### Check package status
+
+Run [bin/micbrew-status](bin/micbrew-status) to see which configured formulae have an up-to-date bottle and which are behind Homebrew—grouped by currently building/queued in an active run, failed, outdated, or not built yet (pass `--os sequoia|tahoe`, `--behind`, `--available`, or `--json` as needed). It uses `gh` (`gh auth login`) and works for any signed-in GitHub user on this public repository:
+
+```sh
+./bin/micbrew-status
+```
