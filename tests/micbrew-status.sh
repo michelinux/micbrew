@@ -161,7 +161,7 @@ elif [[ "$args" == *"workflows/bottle.yml/runs"* ]]; then
       "id": 142,
       "run_number": 142,
       "status": "in_progress",
-      "display_title": "Build an Intel Homebrew bottle (configured list)",
+      "display_title": "Build an Intel Homebrew bottle for Sequoia (configured list)",
       "created_at": "2026-12-03T07:00:00Z"
     },
     {
@@ -169,7 +169,7 @@ elif [[ "$args" == *"workflows/bottle.yml/runs"* ]]; then
       "run_number": 141,
       "status": "completed",
       "conclusion": "failure",
-      "display_title": "Build an Intel Homebrew bottle (configured list)",
+      "display_title": "Build an Intel Homebrew bottle for Sequoia (configured list)",
       "updated_at": "2026-12-02T22:00:00Z"
     }
   ]

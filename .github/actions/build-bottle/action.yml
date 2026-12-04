@@ -1,4 +1,4 @@
-name: Build an Intel Homebrew bottle
+name: Build an Intel Homebrew bottle (macOS 15 Sequoia)
 description: Build, verify, and upload a Sequoia Intel Homebrew bottle for a core formula
 
 inputs:
