@@ -1,5 +1,9 @@
 # Intel Homebrew bottles
 
+[![Sequoia](https://img.shields.io/github/actions/workflow/status/michelinux/micbrew/bottle.yml?label=Sequoia)](https://github.com/michelinux/micbrew/actions/workflows/bottle.yml)
+[![Tahoe](https://img.shields.io/github/actions/workflow/status/michelinux/micbrew/bottle-tahoe.yml?label=Tahoe)](https://github.com/michelinux/micbrew/actions/workflows/bottle-tahoe.yml)
+[![formulae](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fmichelinux%2Fmicbrew%2Fmain%2Fformulae.json&query=%24.length&label=formulae)](formulae.json)
+
 This project aims at providing precompiled Intel Homebrew bottles for large packages that would otherwise take hours to build when installed from source code.
 
 ### Context
