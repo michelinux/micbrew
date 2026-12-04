@@ -59,6 +59,8 @@ The GitHub Builders run every 8 hours for each version of macOS (Sequoia and Tah
 
 GitHub provides 5 concurrent runners for free on public repositories. When a single run takes longer than 8 hours, the next run is skipped.
 
+Built bottles are retained as GitHub Actions artifacts for 90 days. Once an artifact expires, the next scheduled run automatically treats it as missing and rebuilds it—even if the formula version has not changed—starting a fresh 90-day retention window.
+
 ### Contribution
 
 #### Testing
