@@ -45,9 +45,7 @@ runs:
         echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
 
         if [[ "$SKIP_EXISTING" == true ]]; then
-          available="$(gh api --method GET --paginate --slurp \
-            "repos/$GITHUB_REPOSITORY/actions/artifacts" -f name="$artifact" |
-            jq -r 'any(.[].artifacts[]; .expired == false)')"
+          available="$(bottle_artifact_available "$GITHUB_REPOSITORY" "$artifact")"
           if [[ "$available" == true ]]; then
             echo "A bottle for $FORMULA $version is already available."
             exit 0

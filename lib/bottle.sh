@@ -52,6 +52,29 @@ bottle_catalog() {
   printf '[]\n'
 }
 
+bottle_artifact_available() {
+  local repo=$1 artifact=$2
+  local max_attempts=${MICBREW_GH_API_RETRIES:-5}
+  local retry_delay=${MICBREW_GH_API_RETRY_DELAY:-5}
+  local attempt=1 wait_secs response
+
+  while true; do
+    if response="$(gh api --method GET --paginate --slurp \
+      "repos/$repo/actions/artifacts" -f name="$artifact")"; then
+      jq -r 'any(.[].artifacts[]; .expired == false)' <<< "$response"
+      return 0
+    fi
+    if (( attempt >= max_attempts )); then
+      return 1
+    fi
+    wait_secs=$((retry_delay * attempt))
+    printf 'micbrew: gh api failed (attempt %d/%d); retrying in %ds...\n' \
+      "$attempt" "$max_attempts" "$wait_secs" >&2
+    sleep "$wait_secs"
+    attempt=$((attempt + 1))
+  done
+}
+
 formula_metadata() {
   local arg=$1 name=${1#homebrew/core/} metadata
   if [[ ! "$name" =~ ^[a-z0-9][a-z0-9+_.-]*(@[0-9][0-9.]*)?$ ]] ||

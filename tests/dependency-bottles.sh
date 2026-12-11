@@ -48,6 +48,17 @@ cat > "$test_dir/gh" <<'MOCK'
 #!/bin/bash
 set -eu
 if [[ "$1" == api ]]; then
+  if [[ -n "${MICBREW_TEST_GH_API_CALLS_FILE:-}" ]]; then
+    count=0
+    if [[ -f "$MICBREW_TEST_GH_API_CALLS_FILE" ]]; then
+      count="$(cat "$MICBREW_TEST_GH_API_CALLS_FILE")"
+    fi
+    count=$((count + 1))
+    printf '%s\n' "$count" > "$MICBREW_TEST_GH_API_CALLS_FILE"
+    if [[ -n "${MICBREW_TEST_GH_API_FAIL_UNTIL:-}" ]] && (( count <= MICBREW_TEST_GH_API_FAIL_UNTIL )); then
+      exit 1
+    fi
+  fi
   if [[ "${MICBREW_TEST_GH_API_FAIL:-}" == 1 ]]; then
     exit 1
   fi
@@ -245,3 +256,21 @@ MICBREW_TEST_MACOS_VERSION=14.5 "$root/bin/brew" install parent
 diff -u - "$test_dir/calls" <<'EXPECTED'
 install parent
 EXPECTED
+
+# bottle_artifact_available retries transient gh api failures up to 5 times.
+calls_file="$test_dir/gh-api-calls"
+rm -f -- "$calls_file"
+available="$(MICBREW_GH_API_RETRY_DELAY=0 MICBREW_TEST_GH_API_CALLS_FILE="$calls_file" \
+  MICBREW_TEST_GH_API_FAIL_UNTIL=2 \
+  bottle_artifact_available "example/micbrew" "runtime-2.0-test-sequoia-intel-bottle")"
+[[ "$available" == true ]]
+[[ "$(cat "$calls_file")" == 3 ]]
+
+rm -f -- "$calls_file"
+if MICBREW_GH_API_RETRY_DELAY=0 MICBREW_TEST_GH_API_CALLS_FILE="$calls_file" \
+  MICBREW_TEST_GH_API_FAIL=1 \
+  bottle_artifact_available "example/micbrew" "runtime-2.0-test-sequoia-intel-bottle" >/dev/null 2>&1; then
+  echo 'bottle_artifact_available unexpectedly succeeded after 5 failures' >&2
+  exit 1
+fi
+[[ "$(cat "$calls_file")" == 5 ]]
