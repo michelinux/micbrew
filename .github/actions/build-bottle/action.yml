@@ -62,6 +62,24 @@ runs:
       run: |
         source lib/bottle.sh
         target="homebrew/core/$FORMULA"
+        # Remove preinstalled Python.org framework symlinks and unlink preinstalled
+        # python@* formulae before installing dependencies so pouring a newer
+        # python@* bottle (e.g. python@3.15) can link and run post_install (pip).
+        for link in /usr/local/bin/*; do
+          [[ -L "$link" ]] || continue
+          raw_target="$(readlink "$link" || true)"
+          resolved_target="$(readlink -f "$link" 2>/dev/null || true)"
+          if [[ "$resolved_target" == "/Library/Frameworks/Python.framework/Versions/"* \
+             || "$raw_target" == *"/Library/Frameworks/Python.framework/Versions/"* ]]; then
+            rm -f -- "$link"
+          fi
+        done
+        for py in $(brew list --formula | grep '^python@' || true); do
+          if [[ "$FORMULA" != "$py" ]]; then
+            brew unlink "$py" || true
+          fi
+        done
+
         # Reuse live GitHub bottles (and upstream bottles) for dependencies before
         # uninstalling a pre-installed target so runner tools linked against it
         # (such as Homebrew's curl and openssl@3) keep working.
@@ -85,20 +103,6 @@ runs:
             )
             File.write(path, recipe)
           ' "$(brew --repository homebrew/core)/Formula/l/llvm.rb"
-        fi
-
-        if [[ "$FORMULA" == python@* ]]; then
-          # Remove preinstalled Python.org framework symlinks that collide with brew link.
-          python_version="${FORMULA#python@}"
-          for link in /usr/local/bin/*; do
-            [[ -L "$link" ]] || continue
-            raw_target="$(readlink "$link" || true)"
-            resolved_target="$(readlink -f "$link" 2>/dev/null || true)"
-            if [[ "$resolved_target" == "/Library/Frameworks/Python.framework/Versions/$python_version/"* \
-               || "$raw_target" == *"/Library/Frameworks/Python.framework/Versions/$python_version/"* ]]; then
-              rm -f -- "$link"
-            fi
-          done
         fi
 
         deps="$(brew deps --include-build "$target")"
