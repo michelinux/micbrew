@@ -25,6 +25,7 @@
   "doxygen",
   "fd",
   "ffmpeg",
+  "ffmpeg-full",
   "ffmpeg@4",
   "fontconfig",
   "freetype",
