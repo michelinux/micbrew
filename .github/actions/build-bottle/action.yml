@@ -80,6 +80,27 @@ runs:
           fi
         done
 
+        # Upstream re-tagged librist v0.2.21 on 2026-12-09 with the no-mbedtls
+        # fix already included, leaving homebrew/core with a stale sha256 and
+        # redundant patch. Patch locally until upstream updates librist.
+        librist_formula="$(brew --repository homebrew/core)/Formula/lib/librist.rb"
+        if [[ -f "$librist_formula" ]] &&
+          grep -Fq 'sha256 "d91bb46e22f28bbb4ba92a3c7b75f045ce4da5cebb1a4d16efa8439c09adf790"' "$librist_formula"; then
+          ruby -e '
+            path = ARGV.fetch(0)
+            recipe = File.read(path)
+            recipe.sub!(
+              "sha256 \"d91bb46e22f28bbb4ba92a3c7b75f045ce4da5cebb1a4d16efa8439c09adf790\"",
+              "sha256 \"5c0f9f9327c0947eedd965016f9c4987cdf96e621153c74da38d8dc40c65deb2\""
+            )
+            recipe.sub!(
+              /\n  patch do\n    file "Patches\/librist\/fix-no-mbedtls-configuration\.patch"\n    type :unofficial\n  end\n/,
+              "\n"
+            )
+            File.write(path, recipe)
+          ' "$librist_formula"
+        fi
+
         # Reuse live GitHub bottles (and upstream bottles) for dependencies before
         # uninstalling a pre-installed target so runner tools linked against it
         # (such as Homebrew's curl and openssl@3) keep working.
