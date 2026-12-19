@@ -71,6 +71,17 @@ if [[ "$1" == api ]]; then
     cat "$MICBREW_TEST_DIR/catalog.json"
   fi
 else
+  if [[ -n "${MICBREW_TEST_GH_DOWNLOAD_CALLS_FILE:-}" ]]; then
+    count=0
+    if [[ -f "$MICBREW_TEST_GH_DOWNLOAD_CALLS_FILE" ]]; then
+      count="$(cat "$MICBREW_TEST_GH_DOWNLOAD_CALLS_FILE")"
+    fi
+    count=$((count + 1))
+    printf '%s\n' "$count" > "$MICBREW_TEST_GH_DOWNLOAD_CALLS_FILE"
+    if [[ -n "${MICBREW_TEST_GH_DOWNLOAD_FAIL_UNTIL:-}" ]] && (( count <= MICBREW_TEST_GH_DOWNLOAD_FAIL_UNTIL )); then
+      exit 1
+    fi
+  fi
   if [[ -n "${MICBREW_TEST_EXPECTED_REPO:-}" ]]; then
     [[ "$5" == "$MICBREW_TEST_EXPECTED_REPO" ]]
   fi
@@ -105,6 +116,9 @@ elif [[ "$1" == info ]]; then
     cat "$MICBREW_TEST_DIR/$name.json"
   fi
 elif [[ "${2:-}" == --dry-run ]]; then
+  if [[ -n "${MICBREW_TEST_DRY_RUN_LOG:-}" ]]; then
+    printf '%s\n' "$*" >> "$MICBREW_TEST_DRY_RUN_LOG"
+  fi
   case "${@: -1}" in
     parent|homebrew/core/parent|--no-ask)
       cat <<'PLAN'
@@ -209,13 +223,16 @@ rm -f -- "$test_dir/crypto.installed" "$test_dir/runtime.installed"
 runner_temp="$test_dir/runner-temp"
 mkdir -p "$runner_temp"
 : > "$test_dir/calls"
+: > "$test_dir/dry-run-calls"
 RUNNER_TEMP="$runner_temp" MICBREW_TEST_EXPECTED_REPO="example/micbrew" \
+  MICBREW_TEST_DRY_RUN_LOG="$test_dir/dry-run-calls" \
   install_build_dependencies "example/micbrew" parent homebrew/core/parent
 diff -u - "$test_dir/calls" <<'EXPECTED'
 install --as-dependency ./crypto--2.0.sequoia.bottle.tar.gz
 install --as-dependency ./runtime--2.0.sequoia.bottle.tar.gz
 install --only-dependencies --build-from-source homebrew/core/parent
 EXPECTED
+grep -Fxq 'install --dry-run --no-ask --only-dependencies --build-bottle homebrew/core/parent' "$test_dir/dry-run-calls"
 [[ -z "$(ls -A "$runner_temp")" ]]
 
 rm -f -- "$test_dir/crypto.installed" "$test_dir/runtime.installed"
@@ -274,3 +291,17 @@ if MICBREW_GH_API_RETRY_DELAY=0 MICBREW_TEST_GH_API_CALLS_FILE="$calls_file" \
   exit 1
 fi
 [[ "$(cat "$calls_file")" == 5 ]]
+
+# download_bottle retries transient gh run download failures.
+download_calls_file="$test_dir/gh-download-calls"
+rm -f -- "$download_calls_file" "$test_dir/crypto.installed" "$test_dir/runtime.installed"
+: > "$test_dir/calls"
+MICBREW_GH_DOWNLOAD_RETRY_DELAY=0 MICBREW_TEST_GH_DOWNLOAD_CALLS_FILE="$download_calls_file" \
+  MICBREW_TEST_GH_DOWNLOAD_FAIL_UNTIL=2 \
+  "$root/bin/brew" install parent
+diff -u - "$test_dir/calls" <<'EXPECTED'
+install --as-dependency ./crypto--2.0.sequoia.bottle.tar.gz
+install --as-dependency ./runtime--2.0.sequoia.bottle.tar.gz
+install --build-from-source parent
+EXPECTED
+[[ "$(cat "$download_calls_file")" == 4 ]]

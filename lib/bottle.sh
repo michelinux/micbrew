@@ -110,14 +110,26 @@ upstream_bottle_available() {
 
 download_bottle() {
   local name=$1 version=$2 artifact=$3 run_id=$4 os destination file digest
+  local max_attempts=${MICBREW_GH_DOWNLOAD_RETRIES:-3}
+  local retry_delay=${MICBREW_GH_DOWNLOAD_RETRY_DELAY:-5}
+  local attempt=1 wait_secs
   [[ -n "$run_id" ]] || return 0
   os="$(bottle_os)" || return 1
 
   destination="$(mktemp -d "$work_dir/$name.XXXXXX")" || return
-  if ! gh run download "$run_id" --repo "$repository" --name "$artifact" --dir "$destination" >&2; then
-    printf 'micbrew: download failed for %s. Using Homebrew.\n' "$artifact" >&2
-    return 0
-  fi
+  while ! gh run download "$run_id" --repo "$repository" --name "$artifact" --dir "$destination" >&2; do
+    if (( attempt >= max_attempts )); then
+      printf 'micbrew: download failed for %s. Using Homebrew.\n' "$artifact" >&2
+      return 0
+    fi
+    rm -rf -- "$destination"
+    destination="$(mktemp -d "$work_dir/$name.XXXXXX")" || return
+    wait_secs=$((retry_delay * attempt))
+    printf 'micbrew: download failed for %s (attempt %d/%d); retrying in %ds...\n' \
+      "$artifact" "$attempt" "$max_attempts" "$wait_secs" >&2
+    sleep "$wait_secs"
+    attempt=$((attempt + 1))
+  done
 
   file="$name--$version.$os.bottle.tar.gz"
   if ! digest="$(awk -v file="./$file" '$2 == file {print $1}' "$destination/SHA256SUMS")" ||
@@ -223,7 +235,9 @@ install_build_dependencies() {
   catalog="$(bottle_catalog "$repository")"
   if [[ "$catalog" != '[]' ]]; then
     work_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/micbrew-deps.XXXXXX")"
-    prepare_dependencies install "" "$formula" false --only-dependencies --build-from-source "$target" || {
+    # Plan with --build-bottle so Homebrew does not keep outdated compatibility_version
+    # dependencies that the subsequent `brew install --build-bottle` will require upgraded.
+    prepare_dependencies install "" "$formula" false --only-dependencies --build-bottle "$target" || {
       rm -rf -- "$work_dir"
       return 1
     }
