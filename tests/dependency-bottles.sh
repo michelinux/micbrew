@@ -237,11 +237,28 @@ grep -Fxq 'install --dry-run --no-ask --only-dependencies --build-bottle homebre
 
 rm -f -- "$test_dir/crypto.installed" "$test_dir/runtime.installed"
 : > "$test_dir/calls"
-RUNNER_TEMP="$runner_temp" MICBREW_TEST_GH_API_FAIL=1 \
+# A transient catalog timeout must not skip the Tahoe dependency bottles.
+catalog_calls="$test_dir/catalog-calls"
+RUNNER_TEMP="$runner_temp" MICBREW_TEST_MACOS_VERSION=26.1 MICBREW_GH_API_RETRY_DELAY=0 \
+  MICBREW_TEST_GH_API_CALLS_FILE="$catalog_calls" MICBREW_TEST_GH_API_FAIL_UNTIL=2 \
+  install_build_dependencies "example/micbrew" parent homebrew/core/parent
+[[ "$(cat "$catalog_calls")" == 3 ]]
+diff -u - "$test_dir/calls" <<'EXPECTED'
+install --as-dependency ./crypto--2.0.tahoe.bottle.tar.gz
+install --as-dependency ./runtime--2.0.tahoe.bottle.tar.gz
+install --only-dependencies --build-from-source homebrew/core/parent
+EXPECTED
+
+rm -f -- "$catalog_calls" "$test_dir/crypto.installed" "$test_dir/runtime.installed"
+: > "$test_dir/calls"
+RUNNER_TEMP="$runner_temp" MICBREW_GH_API_RETRIES=2 MICBREW_GH_API_RETRY_DELAY=0 \
+  MICBREW_TEST_GH_API_CALLS_FILE="$catalog_calls" MICBREW_TEST_GH_API_FAIL=1 \
   install_build_dependencies "example/micbrew" parent homebrew/core/parent
 diff -u - "$test_dir/calls" <<'EXPECTED'
 install --only-dependencies --build-from-source homebrew/core/parent
 EXPECTED
+
+[[ "$(cat "$catalog_calls")" == 2 ]]
 
 # macOS 26 (Tahoe) selects tahoe-intel-bottle artifacts and .tahoe.bottle.tar.gz files.
 rm -f -- "$test_dir/crypto.installed" "$test_dir/runtime.installed"

@@ -38,11 +38,12 @@ bottle_identity() {
 
 bottle_catalog() {
   local repo=$1 os suffix result
+  # Keep interactive wrapper lookups single-shot. Builds opt into retries.
+  local max_attempts=${3:-1}
   os="$(bottle_os "${2:-}")" || return
   suffix="-$os-intel-bottle"
   if command -v gh >/dev/null; then
-    if result="$(gh api --method GET --paginate --slurp \
-      "repos/$repo/actions/artifacts" -f per_page=100 |
+    if result="$(artifact_pages "$repo" "$max_attempts" per_page=100 |
       jq -c --arg suffix "$suffix" '[.[].artifacts[] | select(.expired == false and (.name | endswith($suffix)))]')"; then
       printf '%s\n' "$result"
       return 0
@@ -52,16 +53,15 @@ bottle_catalog() {
   printf '[]\n'
 }
 
-bottle_artifact_available() {
-  local repo=$1 artifact=$2
-  local max_attempts=${MICBREW_GH_API_RETRIES:-5}
+artifact_pages() {
+  local repo=$1 max_attempts=$2 filter=$3
   local retry_delay=${MICBREW_GH_API_RETRY_DELAY:-5}
   local attempt=1 wait_secs response
 
   while true; do
     if response="$(gh api --method GET --paginate --slurp \
-      "repos/$repo/actions/artifacts" -f name="$artifact")"; then
-      jq -r 'any(.[].artifacts[]; .expired == false)' <<< "$response"
+      "repos/$repo/actions/artifacts" -f "$filter")"; then
+      printf '%s\n' "$response"
       return 0
     fi
     if (( attempt >= max_attempts )); then
@@ -73,6 +73,12 @@ bottle_artifact_available() {
     sleep "$wait_secs"
     attempt=$((attempt + 1))
   done
+}
+
+bottle_artifact_available() {
+  local repo=$1 artifact=$2 response
+  response="$(artifact_pages "$repo" "${MICBREW_GH_API_RETRIES:-5}" "name=$artifact")" || return 1
+  jq -r 'any(.[].artifacts[]; .expired == false)' <<< "$response"
 }
 
 formula_metadata() {
@@ -232,7 +238,7 @@ install_build_dependencies() {
   local repository=$1 formula=$2 target=$3
   local brew_path=${MICBREW_REAL_BREW:-$(command -v brew)}
   local catalog work_dir=
-  catalog="$(bottle_catalog "$repository")"
+  catalog="$(bottle_catalog "$repository" "" "${MICBREW_GH_API_RETRIES:-5}")"
   if [[ "$catalog" != '[]' ]]; then
     work_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/micbrew-deps.XXXXXX")"
     # Plan with --build-bottle so Homebrew does not keep outdated compatibility_version
